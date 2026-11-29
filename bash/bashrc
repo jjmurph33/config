@@ -1,0 +1,118 @@
+# Personal interactive Bash settings. Sourced from ~/.bashrc after the system defaults.
+[[ $- == *i* ]] || return
+
+# fish_add_path equivalents: add installed tools without duplicating PATH entries.
+__config_path_prepend() {
+    [[ -d $1 ]] || return 0
+    case ":$PATH:" in
+        *":$1:"*) ;;
+        *) PATH="$1:$PATH" ;;
+    esac
+}
+for __config_path in \
+    "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.config/nvm" \
+    "$HOME/.usagi/bin" /opt/nvim/bin /opt/usagi /opt/butler \
+    /opt/lsp/luals/bin; do
+    __config_path_prepend "$__config_path"
+done
+unset __config_path
+unset -f __config_path_prepend
+export PATH COLORTERM=truecolor
+
+# Fish abbreviations become Bash aliases/functions (Bash has no built-in abbr).
+alias clip='xclip -selection clipboard -rmlastnl'
+f() {
+    if command -v batcat >/dev/null 2>&1; then
+        fzf --preview='batcat --color=always -- {}' "$@"
+    else
+        fzf "$@"
+    fi
+}
+
+# fnm, when installed. No errors on machines without it.
+if [[ -d $HOME/.local/share/fnm ]]; then
+    case ":$PATH:" in
+        *":$HOME/.local/share/fnm:"*) ;;
+        *) PATH="$HOME/.local/share/fnm:$PATH"; export PATH ;;
+    esac
+fi
+if command -v fnm >/dev/null 2>&1; then
+    __config_fnm_env=$(fnm env --shell bash) && eval "$__config_fnm_env"
+    unset __config_fnm_env
+fi
+
+# Find the nearest .venv (including a parent directory). Only manage environments
+# that this file activated, leaving manually activated virtualenvs alone.
+__config_nearest_venv() {
+    local dir=$PWD
+    while :; do
+        if [[ -f $dir/.venv/bin/activate ]]; then
+            printf '%s\n' "$dir/.venv"
+            return 0
+        fi
+        [[ $dir == / ]] && return 1
+        dir=${dir%/*}
+        [[ -n $dir ]] || dir=/
+    done
+}
+
+__config_auto_venv() {
+    local target
+    target=$(__config_nearest_venv) || target=
+
+    # A manual activation or deactivation takes precedence over automation.
+    if [[ -n ${__config_managed_venv:-} && ${VIRTUAL_ENV:-} != "$__config_managed_venv" ]]; then
+        if [[ -z ${VIRTUAL_ENV:-} ]]; then
+            __config_ignored_venv=$__config_managed_venv
+        fi
+        unset __config_managed_venv
+    fi
+    if [[ -n ${__config_ignored_venv:-} ]]; then
+        if [[ $target == "$__config_ignored_venv" ]]; then return; fi
+        unset __config_ignored_venv
+    fi
+    if [[ -n ${VIRTUAL_ENV:-} && -z ${__config_managed_venv:-} ]]; then
+        return
+    fi
+    [[ $target == "${__config_managed_venv:-}" ]] && return
+
+    if [[ -n ${__config_managed_venv:-} ]]; then
+        if declare -F deactivate >/dev/null; then deactivate; fi
+        printf 'Deactivated Virtual Environment (%s)\n' "${__config_managed_venv%/.venv}"
+        unset __config_managed_venv
+    fi
+    if [[ -n $target ]]; then
+        . "$target/bin/activate"
+        __config_managed_venv=$VIRTUAL_ENV
+        printf 'Activated Virtual Environment (%s)\n' "${target%/.venv}"
+    fi
+}
+
+__config_git_prompt() {
+    local branch
+    branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) ||
+        branch=$(git rev-parse --short HEAD 2>/dev/null) || return
+    printf ' (%s)' "$branch"
+}
+
+__config_prompt() {
+    local last_status=$?
+    __config_auto_venv
+    local git_part
+    git_part=$(__config_git_prompt)
+    if [[ ${TERM:-} == dumb ]]; then
+        PS1="\w${git_part}"$'\n'
+        if (( last_status )); then PS1+='! '; else PS1+='$ '; fi
+    else
+        PS1='\[\e[32m\]\w\[\e[0m\]'"${git_part}"$'\n'
+        if (( last_status )); then PS1+='\[\e[31m\]'; fi
+        PS1+='➤ \[\e[0m\]'
+    fi
+}
+
+# Preserve any pre-existing prompt hook.
+if [[ -z ${PROMPT_COMMAND:-} ]]; then
+    PROMPT_COMMAND=__config_prompt
+elif [[ $PROMPT_COMMAND != *'__config_prompt'* ]]; then
+    PROMPT_COMMAND="${PROMPT_COMMAND%$'\n'}"$'\n''__config_prompt'
+fi
