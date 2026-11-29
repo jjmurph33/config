@@ -3,5 +3,9 @@ ln -sr vim/vimrc ~/.vimrc
 ln -sr git/gitconfig ~/.gitconfig
 ln -sr nvim ~/.config/
 ln -sr zed/settings.json ~/.config/zed/settings.json
-rm -r ~/.config/fish ; ln -sr fish ~/.config/
-ln -sr helix ~/.config/
+
+# update the standard .bashrc file to source ours at the end
+if ! grep -Fqx '. "$HOME/config/bash/bashrc"' "$HOME/.bashrc"; then
+    printf '\n. "$HOME/config/bash/bashrc"\n' >> "$HOME/.bashrc"
+fi
+
