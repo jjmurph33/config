@@ -116,6 +116,7 @@ vim.g.netrw_banner = 0 -- hide the top banner
 vim.g.netrw_winsize = 15 -- left split width
 vim.g.netrw_browse_split = 0 -- open files in the previous window
 vim.g.netrw_altfile = 1 -- keep the alternate file correct
+vim.g.netrw_list_hide = [[\.o$]] -- hide *.o files
 
 -- grep (cargo install ripgrep)
 vim.opt.grepprg = "rg --vimgrep --smart-case --hidden"
@@ -208,14 +209,36 @@ vim.lsp.config("lua_ls", {
         },
     },
 })
+
 vim.lsp.config('rust_analyzer', {
-  settings = {
-    ['rust-analyzer'] = {
-      diagnostics = {
-        enable = true;
-      }
-    }
-  }
+    settings = {
+        ["rust-analyzer"] = {
+            diagnostics = {
+                enable = true,
+                disabled = {
+                    "inactive-code",
+                },
+            },
+
+            inlayHints = {
+                bindingModeHints = { enable = false },
+                chainingHints = { enable = false },
+                closingBraceHints = { enable = false },
+                closureReturnTypeHints = { enable = false },
+                discriminantHints = { enable = false },
+                expressionAdjustmentHints = { enable = false },
+                lifetimeElisionHints = { enable = false },
+                parameterHints = { enable = false },
+                reborrowHints = { enable = false },
+                typeHints = { enable = false },
+                renderColons = false,
+            },
+
+            lens = {
+                enable = false,
+            },
+        },
+    },
 })
 
 vim.lsp.enable({
@@ -233,4 +256,10 @@ require("nvim-treesitter").install({
     "toml",
     "html",
     "javascript",
+})
+
+vim.diagnostic.config({
+    virtual_text = false,
+    signs = true,
+    underline = true,
 })
