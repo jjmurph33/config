@@ -496,3 +496,17 @@ web_client {
 // mode_hints_when_bars_hidden false
 theme "catppuccin-mocha"
 focus_follows_mouse true
+session_name "zellij"
+session_serialization false
+pane_frame_style "full"
+ui {
+    pane_frames {
+        rounded_corners true
+        hide_session_name true
+    }
+}
+terminal {
+    font_size 16
+    ligatures false
+    window_decorations false
+}
