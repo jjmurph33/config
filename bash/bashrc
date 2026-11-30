@@ -1,48 +1,45 @@
 # Personal interactive Bash settings. Sourced from ~/.bashrc after the system defaults.
 [[ $- == *i* ]] || return
 
-# fish_add_path equivalents: add installed tools without duplicating PATH entries.
-__config_path_prepend() {
-    [[ -d $1 ]] || return 0
-    case ":$PATH:" in
-        *":$1:"*) ;;
-        *) PATH="$1:$PATH" ;;
-    esac
-}
-for __config_path in \
-    "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.config/nvm" \
-    "$HOME/.usagi/bin" /opt/nvim/bin /opt/usagi /opt/butler \
-    /opt/lsp/luals/bin; do
-    __config_path_prepend "$__config_path"
+# --- PATH additions --------------------------------------------------------
+# Prepend standard directories without duplicates.
+for dir in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.local/share/fnm" "$HOME/.usagi/bin" /opt/nvim/bin /opt/usagi /opt/butler /opt/lsp/luals/bin; do
+    [[ ":$PATH:" != *":$dir:"* ]] && PATH="$dir:$PATH"
 done
-unset __config_path
-unset -f __config_path_prepend
-export PATH COLORTERM=truecolor
 
-# Fish abbreviations become Bash aliases/functions (Bash has no built-in abbr).
-alias clip='xclip -selection clipboard -rmlastnl'
-f() {
-    if command -v batcat >/dev/null 2>&1; then
-        fzf --preview='batcat --color=always -- {}' "$@"
+# --- External tools ---------------------------------------------------------
+
+# fnm (fast node manager)
+if command -v fnm >/dev/null; then
+    eval "$(fnm env --shell bash)"
+fi
+
+# --- Aliases / functions ----------------------------------------------------
+
+# Clipboard: Wayland (wl-copy) first, then X11 (xclip).
+clip() {
+    if command -v wl-copy >/dev/null; then
+        wl-copy
     else
-        fzf "$@"
+        xclip -selection clipboard -rmlastnl
     fi
 }
 
-# fnm, when installed. No errors on machines without it.
-if [[ -d $HOME/.local/share/fnm ]]; then
-    case ":$PATH:" in
-        *":$HOME/.local/share/fnm:"*) ;;
-        *) PATH="$HOME/.local/share/fnm:$PATH"; export PATH ;;
-    esac
-fi
-if command -v fnm >/dev/null 2>&1; then
-    __config_fnm_env=$(fnm env --shell bash) && eval "$__config_fnm_env"
-    unset __config_fnm_env
-fi
+# fzf with bat/batcat preview
+f() {
+    local preview_cmd
+    if command -v bat >/dev/null; then
+        preview_cmd='bat --color=always -- {}'
+    elif command -v batcat >/dev/null; then
+        preview_cmd='batcat --color=always -- {}'
+    else
+        preview_cmd='cat {}'
+    fi
+    fzf --preview="$preview_cmd" "$@"
+}
 
-# Find the nearest .venv (including a parent directory). Only manage environments
-# that this file activated, leaving manually activated virtualenvs alone.
+# --- Virtualenv auto-activation --------------------------------------------
+# Find nearest .venv (including parents).
 __config_nearest_venv() {
     local dir=$PWD
     while :; do
@@ -60,7 +57,7 @@ __config_auto_venv() {
     local target
     target=$(__config_nearest_venv) || target=
 
-    # A manual activation or deactivation takes precedence over automation.
+    # Manual activation/deactivation takes precedence.
     if [[ -n ${__config_managed_venv:-} && ${VIRTUAL_ENV:-} != "$__config_managed_venv" ]]; then
         if [[ -z ${VIRTUAL_ENV:-} ]]; then
             __config_ignored_venv=$__config_managed_venv
@@ -88,10 +85,15 @@ __config_auto_venv() {
     fi
 }
 
+# --- Prompt -----------------------------------------------------------------
 __config_git_prompt() {
     local branch
     branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) ||
         branch=$(git rev-parse --short HEAD 2>/dev/null) || return
+    # Mark dirty repo with *
+    if ! git diff --quiet 2>/dev/null || ! git diff --cached --quiet 2>/dev/null; then
+        branch+="*"
+    fi
     printf ' (%s)' "$branch"
 }
 
@@ -100,6 +102,7 @@ __config_prompt() {
     __config_auto_venv
     local git_part
     git_part=$(__config_git_prompt)
+
     if [[ ${TERM:-} == dumb ]]; then
         PS1="\w${git_part}"$'\n'
         if (( last_status )); then PS1+='! '; else PS1+='$ '; fi
@@ -110,9 +113,18 @@ __config_prompt() {
     fi
 }
 
-# Preserve any pre-existing prompt hook.
-if [[ -z ${PROMPT_COMMAND:-} ]]; then
-    PROMPT_COMMAND=__config_prompt
-elif [[ $PROMPT_COMMAND != *'__config_prompt'* ]]; then
-    PROMPT_COMMAND="${PROMPT_COMMAND%$'\n'}"$'\n''__config_prompt'
-fi
+# Append prompt hook once.
+case $PROMPT_COMMAND in
+    *__config_prompt*) ;;
+    *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__config_prompt" ;;
+esac
+
+# --- Interactive shell options ---------------------------------------------
+shopt -s checkwinsize cdspell dirspell globstar histappend
+
+HISTSIZE=10000
+HISTFILESIZE=20000
+HISTCONTROL=ignoreboth:erasedups
+
+export EDITOR=nvim VISUAL=nvim PAGER=less
+export COLORTERM=truecolor
