@@ -1,50 +1,121 @@
-# Personal interactive Bash settings. Sourced from ~/.bashrc after the system defaults.
+# Personal interactive Bash settings. Sourced from ~/.bashrc after system defaults.
 [[ $- == *i* ]] || return
 
-# --- PATH additions --------------------------------------------------------
-# Prepend standard directories without duplicates.
-for dir in "$HOME/.local/bin" "$HOME/.cargo/bin" "$HOME/.local/share/fnm" "$HOME/.usagi/bin" /opt/nvim/bin /opt/usagi /opt/butler /opt/lsp/luals/bin; do
-    [[ ":$PATH:" != *":$dir:"* ]] && PATH="$dir:$PATH"
+# --- PATH additions ---------------------------------------------------------
+# Prepend in reverse so earlier entries have higher precedence; skip duplicates.
+__config_path_dirs=(
+    "$HOME/.local/bin"
+    "$HOME/.cargo/bin"
+    "$HOME/.local/share/fnm"
+    "$HOME/.usagi/bin"
+    /opt/nvim/bin
+    /opt/usagi
+    /opt/butler
+    /opt/lsp/luals/bin
+)
+for (( __i=${#__config_path_dirs[@]}-1; __i>=0; __i-- )); do
+    __dir=${__config_path_dirs[__i]}
+    [[ ":$PATH:" != *":$__dir:"* ]] && PATH="$__dir:$PATH"
 done
+unset __config_path_dirs __i __dir
 
-# --- External tools ---------------------------------------------------------
+# --- Shell options & environment --------------------------------------------
+shopt -s checkwinsize cdspell dirspell globstar histappend
 
-# fnm (fast node manager)
-if command -v fnm >/dev/null; then
-    eval "$(fnm env --shell bash)"
+HISTSIZE=20000
+HISTFILESIZE=50000
+HISTCONTROL=ignoreboth:erasedups
+HISTTIMEFORMAT='%F %T '
+HISTIGNORE='ls:ll:la:bg:fg:clear:history'
+
+export EDITOR=nvim VISUAL=nvim PAGER=less
+export LESS='-FRiM'
+export COLORTERM=truecolor
+export VIRTUAL_ENV_DISABLE_PROMPT=1
+
+# Readline ergonomics (only when attached to a terminal).
+if [[ -t 0 ]]; then
+    bind 'set completion-ignore-case on'
+    bind 'set show-all-if-ambiguous on'
+    bind 'set mark-symlinked-directories on'
+    bind '"\e[A": history-search-backward'
+    bind '"\e[B": history-search-forward'
 fi
 
-# --- Aliases / functions ----------------------------------------------------
+# --- External tools ---------------------------------------------------------
+# fnm (fast node manager)
+if command -v fnm >/dev/null; then
+    eval "$(fnm env --shell bash --use-on-cd)"
+fi
 
-# Clipboard: Wayland (wl-copy) first, then X11 (xclip).
+# fzf defaults and keybindings (Ctrl-R, Ctrl-T, Alt-C)
+if command -v fzf >/dev/null; then
+    if command -v rg >/dev/null; then
+        export FZF_DEFAULT_COMMAND="rg --files --hidden --glob '!.git'"
+        export FZF_CTRL_T_COMMAND="$FZF_DEFAULT_COMMAND"
+    fi
+    if [[ -r /usr/share/doc/fzf/examples/key-bindings.bash ]]; then
+        . /usr/share/doc/fzf/examples/key-bindings.bash
+    fi
+fi
+
+# --- Helpers / functions ----------------------------------------------------
+# Clipboard: Wayland when active, otherwise X11.
 clip() {
-    if command -v wl-copy >/dev/null; then
+    if [[ -n ${WAYLAND_DISPLAY:-} ]] && command -v wl-copy >/dev/null; then
         wl-copy
-    else
+    elif command -v xclip >/dev/null; then
         xclip -selection clipboard -rmlastnl
+    else
+        printf 'clip: neither wl-copy (Wayland) nor xclip available\n' >&2
+        return 1
     fi
 }
 
-# fzf with bat/batcat preview
+# fzf with bat/batcat preview.
 f() {
     local preview_cmd
     if command -v bat >/dev/null; then
-        preview_cmd='bat --color=always -- {}'
+        preview_cmd='bat --style=numbers --color=always --line-range=:300 -- {}'
     elif command -v batcat >/dev/null; then
-        preview_cmd='batcat --color=always -- {}'
+        preview_cmd='batcat --style=numbers --color=always --line-range=:300 -- {}'
     else
-        preview_cmd='cat {}'
+        preview_cmd='head -n 300 -- {}'
     fi
     fzf --preview="$preview_cmd" "$@"
 }
 
-# --- Virtualenv auto-activation --------------------------------------------
-# Find nearest .venv (including parents).
+# Jump to the top-level directory of the current git repository.
+cdroot() {
+    local root
+    root=$(git rev-parse --show-toplevel 2>/dev/null) || {
+        printf 'cdroot: not inside a git repository\n' >&2
+        return 1
+    }
+    cd -- "$root"
+}
+
+# Create a .venv in the current directory (auto-activates on next prompt).
+mkvenv() {
+    if command -v uv >/dev/null; then
+        uv venv "$@"
+    else
+        python3 -m venv "${1:-.venv}"
+    fi
+}
+
+# --- Virtualenv auto-activation ---------------------------------------------
+# Pure-Bash walk up from $PWD looking for .venv (preferred) or venv.
+# Sets __config_venv_found without spawning a subshell.
 __config_nearest_venv() {
     local dir=$PWD
+    __config_venv_found=
     while :; do
         if [[ -f $dir/.venv/bin/activate ]]; then
-            printf '%s\n' "$dir/.venv"
+            __config_venv_found=$dir/.venv
+            return 0
+        elif [[ -f $dir/venv/bin/activate ]]; then
+            __config_venv_found=$dir/venv
             return 0
         fi
         [[ $dir == / ]] && return 1
@@ -55,76 +126,310 @@ __config_nearest_venv() {
 
 __config_auto_venv() {
     local target
-    target=$(__config_nearest_venv) || target=
+    __config_nearest_venv
+    target=$__config_venv_found
 
-    # Manual activation/deactivation takes precedence.
+    # Detect manual deactivation or manual switch to a different venv.
     if [[ -n ${__config_managed_venv:-} && ${VIRTUAL_ENV:-} != "$__config_managed_venv" ]]; then
         if [[ -z ${VIRTUAL_ENV:-} ]]; then
-            __config_ignored_venv=$__config_managed_venv
+            __config_ignored_target=$__config_managed_target
         fi
-        unset __config_managed_venv
+        unset __config_managed_venv __config_managed_target
     fi
-    if [[ -n ${__config_ignored_venv:-} ]]; then
-        if [[ $target == "$__config_ignored_venv" ]]; then return; fi
-        unset __config_ignored_venv
+
+    # Respect manual deactivation until we leave that venv's tree.
+    if [[ -n ${__config_ignored_target:-} ]]; then
+        [[ $target == "$__config_ignored_target" ]] && return
+        unset __config_ignored_target
     fi
+
+    # Never override a manually activated virtualenv.
     if [[ -n ${VIRTUAL_ENV:-} && -z ${__config_managed_venv:-} ]]; then
         return
     fi
-    [[ $target == "${__config_managed_venv:-}" ]] && return
+
+    # Compare logical target so symlinks do not trigger repeated reactivations.
+    [[ $target == "${__config_managed_target:-}" ]] && return
 
     if [[ -n ${__config_managed_venv:-} ]]; then
-        if declare -F deactivate >/dev/null; then deactivate; fi
-        printf 'Deactivated Virtual Environment (%s)\n' "${__config_managed_venv%/.venv}"
-        unset __config_managed_venv
+        if declare -F deactivate >/dev/null; then
+            deactivate
+        fi
+        printf 'Deactivated venv (%s)\n' "${__config_managed_target%/*}"
+        unset __config_managed_venv __config_managed_target
     fi
+
     if [[ -n $target ]]; then
         . "$target/bin/activate"
         __config_managed_venv=$VIRTUAL_ENV
-        printf 'Activated Virtual Environment (%s)\n' "${target%/.venv}"
+        __config_managed_target=$target
+        printf 'Activated venv (%s)\n' "${target%/*}"
     fi
 }
 
-# --- Prompt -----------------------------------------------------------------
-__config_git_prompt() {
-    local branch
-    branch=$(git symbolic-ref --quiet --short HEAD 2>/dev/null) ||
-        branch=$(git rev-parse --short HEAD 2>/dev/null) || return
-    # Mark dirty repo with *
-    if ! git diff --quiet 2>/dev/null || ! git diff --cached --quiet 2>/dev/null; then
-        branch+="*"
+# --- Git status (single subprocess, pure-Bash parsing) ----------------------
+# Locate .git dir (handles normal repos, worktrees, submodules, and GIT_DIR).
+__config_find_git_dir() {
+    __config_git_dir=
+    if [[ -n ${GIT_DIR:-} && -d $GIT_DIR ]]; then
+        __config_git_dir=$GIT_DIR
+        return 0
     fi
-    printf ' (%s)' "$branch"
+    local dir=$PWD line
+    while :; do
+        if [[ -d $dir/.git ]]; then
+            __config_git_dir=$dir/.git
+            return 0
+        elif [[ -f $dir/.git ]]; then
+            IFS= read -r line < "$dir/.git"
+            if [[ $line == 'gitdir: '* ]]; then
+                line=${line#'gitdir: '}
+                if [[ $line == /* ]]; then
+                    __config_git_dir=$line
+                else
+                    __config_git_dir=$dir/$line
+                fi
+                return 0
+            fi
+        fi
+        [[ $dir == / ]] && return 1
+        dir=${dir%/*}
+        [[ -n $dir ]] || dir=/
+    done
+}
+
+__config_git_prompt() {
+    __prompt_git_head=
+    __prompt_git_detached=0
+    __prompt_git_state=
+    __prompt_git_ab=
+    __prompt_git_staged=
+    __prompt_git_dirty=
+    __prompt_git_untracked=
+    __prompt_git_conflicts=
+    __prompt_git_stash=
+
+    __config_find_git_dir || return
+
+    local oid= head= ahead=0 behind=0
+    local staged=0 dirty=0 untracked=0 conflicts=0 stash=0
+    local line xy x y
+
+    while IFS= read -r line; do
+        case $line in
+            '# branch.oid '*)
+                oid=${line#'# branch.oid '}
+                ;;
+            '# branch.head '*)
+                head=${line#'# branch.head '}
+                ;;
+            '# branch.ab '*)
+                local ab=${line#'# branch.ab '}
+                ahead=${ab%% *}
+                ahead=${ahead#+}
+                behind=${ab##* }
+                behind=${behind#-}
+                ;;
+            '# stash '*)
+                stash=${line#'# stash '}
+                ;;
+            '1 '*|'2 '*)
+                xy=${line:2:2}
+                x=${xy:0:1}
+                y=${xy:1:1}
+                [[ $x != '.' ]] && (( staged++ ))
+                [[ $y != '.' ]] && (( dirty++ ))
+                ;;
+            'u '*)
+                (( conflicts++ ))
+                ;;
+            '? '*)
+                (( untracked++ ))
+                ;;
+        esac
+    done < <(git --no-optional-locks status --porcelain=v2 --branch --show-stash 2>/dev/null)
+
+    [[ -n $head ]] || return
+
+    if [[ $head == '(detached)' ]]; then
+        __prompt_git_detached=1
+        __prompt_git_head="@${oid:0:7}"
+    else
+        __prompt_git_head=$head
+    fi
+
+    # Detect in-progress git operation from .git metadata (zero extra processes).
+    if [[ -d $__config_git_dir/rebase-merge || -d $__config_git_dir/rebase-apply ]]; then
+        __prompt_git_state='REBASE'
+    elif [[ -f $__config_git_dir/MERGE_HEAD ]]; then
+        __prompt_git_state='MERGE'
+    elif [[ -f $__config_git_dir/CHERRY_PICK_HEAD ]]; then
+        __prompt_git_state='CHERRY-PICK'
+    elif [[ -f $__config_git_dir/REVERT_HEAD ]]; then
+        __prompt_git_state='REVERT'
+    elif [[ -f $__config_git_dir/BISECT_LOG ]]; then
+        __prompt_git_state='BISECT'
+    fi
+
+    (( ahead > 0 )) && __prompt_git_ab+="↑${ahead}"
+    (( behind > 0 )) && __prompt_git_ab+="${__prompt_git_ab:+ }↓${behind}"
+    (( staged > 0 )) && __prompt_git_staged="+${staged}"
+    (( dirty > 0 )) && __prompt_git_dirty="~${dirty}"
+    (( untracked > 0 )) && __prompt_git_untracked="?${untracked}"
+    (( conflicts > 0 )) && __prompt_git_conflicts="!${conflicts}"
+    (( stash > 0 )) && __prompt_git_stash="≡${stash}"
+}
+
+# --- Dev prompt -------------------------------------------------------------
+# Record command start time via PS0 without traps or subprocesses.
+__config_ps0_sink=""
+PS0='${__config_ps0_sink:$((__config_cmd_start=EPOCHSECONDS)):0}'
+
+__config_format_duration() {
+    local secs=$1
+    __prompt_duration=
+    (( secs < 2 )) && return
+    if (( secs >= 3600 )); then
+        __prompt_duration="$((secs / 3600))h$(((secs % 3600) / 60))m$((secs % 60))s"
+    elif (( secs >= 60 )); then
+        __prompt_duration="$((secs / 60))m$((secs % 60))s"
+    else
+        __prompt_duration="${secs}s"
+    fi
+}
+
+__config_venv_label() {
+    __prompt_venv=
+    if [[ -n ${VIRTUAL_ENV:-} ]]; then
+        local name=${VIRTUAL_ENV##*/}
+        if [[ $name == .venv || $name == venv ]]; then
+            local parent=${VIRTUAL_ENV%/*}
+            name=${parent##*/}
+        fi
+        __prompt_venv="py:${name}"
+    elif [[ -n ${CONDA_DEFAULT_ENV:-} ]]; then
+        __prompt_venv="conda:${CONDA_DEFAULT_ENV}"
+    fi
 }
 
 __config_prompt() {
     local last_status=$?
-    __config_auto_venv
-    local git_part
-    git_part=$(__config_git_prompt)
 
+    # Command duration (unset after reading so empty Enters stay clean).
+    __prompt_duration=
+    if [[ -n ${__config_cmd_start:-} ]]; then
+        __config_format_duration "$(( EPOCHSECONDS - __config_cmd_start ))"
+        unset __config_cmd_start
+    fi
+
+    # Flush history immediately for multi-pane/Zellij workflows.
+    history -a
+
+    __config_auto_venv
+    __config_venv_label
+    __config_git_prompt
+
+    # Background job count without spawning a subshell.
+    local job_fmt='\j'
+    local job_count=${job_fmt@P}
+    __prompt_jobs=
+    (( job_count > 0 )) && __prompt_jobs="[${job_count}j]"
+
+    __prompt_exit=
+    (( last_status != 0 )) && __prompt_exit="$last_status"
+
+    # Build PS1 using single-quoted variable references so dynamic values
+    # (git branches, venv names) are never re-expanded for commands or escapes.
     if [[ ${TERM:-} == dumb ]]; then
-        PS1="\w${git_part}"$'\n'
+        PS1='\w'
+        if [[ -n $__prompt_git_head ]]; then
+            PS1+=' (${__prompt_git_head}'
+            [[ -n $__prompt_git_state ]] && PS1+='|${__prompt_git_state}'
+            [[ -n $__prompt_git_ab ]] && PS1+=' ${__prompt_git_ab}'
+            [[ -n $__prompt_git_staged ]] && PS1+=' ${__prompt_git_staged}'
+            [[ -n $__prompt_git_dirty ]] && PS1+=' ${__prompt_git_dirty}'
+            [[ -n $__prompt_git_untracked ]] && PS1+=' ${__prompt_git_untracked}'
+            [[ -n $__prompt_git_conflicts ]] && PS1+=' ${__prompt_git_conflicts}'
+            [[ -n $__prompt_git_stash ]] && PS1+=' ${__prompt_git_stash}'
+            PS1+=')'
+        fi
+        [[ -n $__prompt_venv ]] && PS1+=' (${__prompt_venv})'
+        [[ -n $__prompt_duration ]] && PS1+=' ${__prompt_duration}'
+        [[ -n $__prompt_jobs ]] && PS1+=' ${__prompt_jobs}'
+        [[ -n $__prompt_exit ]] && PS1+=' [${__prompt_exit}]'
+        PS1+=$'\n'
         if (( last_status )); then PS1+='! '; else PS1+='$ '; fi
+        return
+    fi
+
+    PS1=
+
+    # Update terminal tab/window title.
+    case ${TERM:-} in
+        xterm*|rxvt*|tmux*|screen*|alacritty*|foot*|kitty*|ghostty*|wezterm*)
+            if [[ -n ${SSH_CONNECTION:-} ]]; then
+                PS1+='\[\e]0;\u@\h: \w\a\]'
+            else
+                PS1+='\[\e]0;\w\a\]'
+            fi
+            ;;
+    esac
+
+    # Context prefix: only show user@host over SSH or when root.
+    if (( EUID == 0 )); then
+        PS1+='\[\e[1;31m\]\u@\h\[\e[0m\] '
+    elif [[ -n ${SSH_CONNECTION:-} ]]; then
+        PS1+='\[\e[1;33m\]\u@\h\[\e[0m\] '
+    fi
+
+    # Working directory.
+    PS1+='\[\e[1;32m\]\w\[\e[0m\]'
+
+    # Git segment.
+    if [[ -n $__prompt_git_head ]]; then
+        if (( __prompt_git_detached )); then
+            PS1+='  \[\e[33m\]${__prompt_git_head}\[\e[0m\]'
+        else
+            PS1+='  \[\e[35m\]${__prompt_git_head}\[\e[0m\]'
+        fi
+        [[ -n $__prompt_git_state ]]     && PS1+=' \[\e[1;31m\]${__prompt_git_state}\[\e[0m\]'
+        [[ -n $__prompt_git_ab ]]        && PS1+=' \[\e[36m\]${__prompt_git_ab}\[\e[0m\]'
+        [[ -n $__prompt_git_conflicts ]] && PS1+=' \[\e[1;31m\]${__prompt_git_conflicts}\[\e[0m\]'
+        [[ -n $__prompt_git_staged ]]    && PS1+=' \[\e[32m\]${__prompt_git_staged}\[\e[0m\]'
+        [[ -n $__prompt_git_dirty ]]     && PS1+=' \[\e[33m\]${__prompt_git_dirty}\[\e[0m\]'
+        [[ -n $__prompt_git_untracked ]] && PS1+=' \[\e[31m\]${__prompt_git_untracked}\[\e[0m\]'
+        [[ -n $__prompt_git_stash ]]     && PS1+=' \[\e[36m\]${__prompt_git_stash}\[\e[0m\]'
+    fi
+
+    # Virtualenv segment.
+    [[ -n $__prompt_venv ]] && PS1+='  \[\e[36m\](${__prompt_venv})\[\e[0m\]'
+
+    # Duration, background jobs, non-zero exit code.
+    [[ -n $__prompt_duration ]] && PS1+='  \[\e[2m\]${__prompt_duration}\[\e[0m\]'
+    [[ -n $__prompt_jobs ]]     && PS1+='  \[\e[33m\]${__prompt_jobs}\[\e[0m\]'
+    [[ -n $__prompt_exit ]]     && PS1+='  \[\e[1;31m\]✗ ${__prompt_exit}\[\e[0m\]'
+
+    # Second line: prompt symbol.
+    PS1+=$'\n'
+    if (( last_status )); then
+        PS1+='\[\e[1;31m\]❯ \[\e[0m\]'
     else
-        PS1='\[\e[32m\]\w\[\e[0m\]'"${git_part}"$'\n'
-        if (( last_status )); then PS1+='\[\e[31m\]'; fi
-        PS1+='➤ \[\e[0m\]'
+        PS1+='\[\e[1;32m\]❯ \[\e[0m\]'
     fi
 }
 
-# Append prompt hook once.
-case $PROMPT_COMMAND in
-    *__config_prompt*) ;;
-    *) PROMPT_COMMAND="${PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}__config_prompt" ;;
-esac
-
-# --- Interactive shell options ---------------------------------------------
-shopt -s checkwinsize cdspell dirspell globstar histappend
-
-HISTSIZE=10000
-HISTFILESIZE=20000
-HISTCONTROL=ignoreboth:erasedups
-
-export EDITOR=nvim VISUAL=nvim PAGER=less
-export COLORTERM=truecolor
+# Prepend __config_prompt once so it runs first and captures $? accurately.
+if [[ ${PROMPT_COMMAND@a} == *a* ]]; then
+    __config_has_prompt=0
+    for __cmd in "${PROMPT_COMMAND[@]}"; do
+        [[ $__cmd == *__config_prompt* ]] && __config_has_prompt=1
+    done
+    (( __config_has_prompt )) || PROMPT_COMMAND=(__config_prompt "${PROMPT_COMMAND[@]}")
+    unset __config_has_prompt __cmd
+elif [[ ${PROMPT_COMMAND:-} != *__config_prompt* ]]; then
+    if [[ -n ${PROMPT_COMMAND:-} ]]; then
+        PROMPT_COMMAND=(__config_prompt "$PROMPT_COMMAND")
+    else
+        PROMPT_COMMAND=(__config_prompt)
+    fi
+fi
