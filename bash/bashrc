@@ -8,7 +8,7 @@ __config_path_dirs=(
     "$HOME/.cargo/bin"
     "$HOME/.local/share/fnm"
     "$HOME/.usagi/bin"
-    /opt/nvim/bin
+    "$HOME/apps/nvim/bin"
     /opt/usagi
     /opt/butler
     /opt/lsp/luals/bin
